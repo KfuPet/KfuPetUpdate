@@ -10,6 +10,9 @@ import (
 // cardPadding 是卡片内容到边框的距离。
 const cardPadding = float32(20)
 
+// compactCardPadding 是紧凑卡片的内边距。
+const compactCardPadding = float32(14)
+
 // Card 是一张带圆角、内边距与细描边的面板。
 //
 // 页面内容直接铺在背景上时，标题、正文与按钮处在同一平面上，越往下加内容越分不清主次；
@@ -34,6 +37,14 @@ func NewCard(content fyne.CanvasObject) *Card {
 func NewCardWithWidth(content fyne.CanvasObject, minWidth float32) *Card {
 	c := NewCard(content)
 	c.minWidth = minWidth
+	return c
+}
+
+// NewCardCompact 用更小的内边距包一张卡片，供内容较高的页面使用。
+// 进度页最多九条步骤清单，常规内边距在 650×470 的窗口里会顶到边缘。
+func NewCardCompact(content fyne.CanvasObject) *Card {
+	c := &Card{content: content, padding: compactCardPadding}
+	c.ExtendBaseWidget(c)
 	return c
 }
 

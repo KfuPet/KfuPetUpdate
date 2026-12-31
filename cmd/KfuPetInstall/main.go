@@ -352,14 +352,15 @@ func newInstallingView(title string, stages []progress.Stage, s appState) *insta
 	// 阶段标题切换走脉冲过渡；换文案后新长度需要父容器重新居中
 	v.stageFx = uifx.NewTextPulse(v.stage)
 	v.stageFx.OnSwap = func() { v.stageBox.Refresh() }
-	v.root = container.NewCenter(container.NewVBox(
+	// 进度页内容最高（步骤清单最多九条），用紧凑卡片，避免在 650×470 下顶到窗口边缘。
+	v.root = pageFrame(uifx.NewCardCompact(container.NewVBox(
 		container.NewCenter(caption),
 		v.stageBox,
 		bars,
 		v.detailBox,
 		container.NewCenter(v.steps),
 		container.NewCenter(smallText("安装位置："+s.targetDir)),
-	))
+	)))
 	v.update(s.progress)
 	return v
 }
