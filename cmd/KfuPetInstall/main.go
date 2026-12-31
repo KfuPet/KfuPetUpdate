@@ -23,7 +23,11 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"kfupet-installer/internal/appinfo"
 	"kfupet-installer/internal/dotnet"
+	"kfupet-installer/internal/fsx"
+	"kfupet-installer/internal/progress"
+	"kfupet-installer/internal/release"
 	"kfupet-installer/internal/uifx"
 	"kfupet-installer/internal/winapi"
 )
@@ -144,7 +148,7 @@ func bottomBar() fyne.CanvasObject {
 }
 
 // buildVersionPanel 展示远端最新版本信息；已安装时补一行本地版本。
-func buildVersionPanel(rel *releaseInfo, st installState) fyne.CanvasObject {
+func buildVersionPanel(rel *release.Info, st installState) fyne.CanvasObject {
 	caption := smallText("KfuPet 最新版本")
 	caption.TextStyle = fyne.TextStyle{}
 
@@ -170,7 +174,7 @@ func buildVersionPanel(rel *releaseInfo, st installState) fyne.CanvasObject {
 }
 
 // publishLine 生成"发布于 yyyy-MM-dd"文本；时间为零值时提示未知。
-func publishLine(rel *releaseInfo) string {
+func publishLine(rel *release.Info) string {
 	if rel.PublishedAt.IsZero() {
 		return "发布日期未知"
 	}
@@ -198,19 +202,19 @@ const (
 
 // appState 是界面的全部可变状态；每次变化后整体重建界面。
 type appState struct {
-	rel      *releaseInfo // 远端发布信息；查询失败时为 nil
-	checkErr error        // 版本查询失败原因
-	st       installState // 本机安装状态
-	env      dotnet.State // 本机运行环境（.NET 桌面运行时）检测结果
+	rel      *release.Info // 远端发布信息；查询失败时为 nil
+	checkErr error         // 版本查询失败原因
+	st       installState  // 本机安装状态
+	env      dotnet.State  // 本机运行环境（.NET 桌面运行时）检测结果
 
 	phase      installPhase
-	targetDir  string          // 本次安装的目标目录
-	opts       installOptions  // 本次安装的选项
-	progress   installProgress // 最近一次进度汇报
-	installErr error           // 安装/升级/修复失败原因
-	waitKfuPet bool            // 升级是否由桌宠拉起：决定升级步骤清单是否含「等待退出」
-	repair     repairPlan      // 本次修复的体检结论与执行清单
-	warnings   []string        // 本次流程中被降级为警告的问题，结果页据此多提示一句
+	targetDir  string            // 本次安装的目标目录
+	opts       installOptions    // 本次安装的选项
+	progress   progress.Progress // 最近一次进度汇报
+	installErr error             // 安装/升级/修复失败原因
+	waitKfuPet bool              // 升级是否由桌宠拉起：决定升级步骤清单是否含「等待退出」
+	repair     repairPlan        // 本次修复的体检结论与执行清单
+	warnings   []string          // 本次流程中被降级为警告的问题，结果页据此多提示一句
 }
 
 // uiHandlers 是主界面各操作入口。
@@ -368,12 +372,12 @@ type installingView struct {
 	steps     *uifx.StepList
 	deter     *uifx.ShineBar              // 下载阶段：确定进度条 + 流光
 	indet     *widget.ProgressBarInfinite // 其余阶段：不确定进度条
-	stages    []installStage
+	stages    []progress.Stage
 }
 
 // newInstallingView 组装进行中页面，并按当前进度初始化显示。
 // 安装与升级共用这套页面，标题与步骤清单由调用方给出（两者步骤不同）。
-func newInstallingView(title string, stages []installStage, s appState) *installingView {
+func newInstallingView(title string, stages []progress.Stage, s appState) *installingView {
 	v := &installingView{stages: stages}
 
 	caption := smallText(title)
@@ -413,9 +417,9 @@ func newInstallingView(title string, stages []installStage, s appState) *install
 }
 
 // update 按一次进度汇报原地刷新页面。
-func (v *installingView) update(p installProgress) {
+func (v *installingView) update(p progress.Progress) {
 	v.stageFx.Set(string(p.Stage), 200*time.Millisecond)
-	if idx := stageIndex(v.stages, p.Stage); p.Failed {
+	if idx := progress.StageIndex(v.stages, p.Stage); p.Failed {
 		// 失败阶段（流程可能继续）只画红叉，不推进当前步；后续阶段汇报时再往下走。
 		v.steps.Fail(idx)
 	} else {
@@ -443,7 +447,7 @@ func (v *installingView) update(p installProgress) {
 }
 
 // stageNames 把阶段枚举转成步骤清单的展示文案（带序号）。
-func stageNames(stages []installStage) []string {
+func stageNames(stages []progress.Stage) []string {
 	names := make([]string, len(stages))
 	for i, s := range stages {
 		names[i] = fmt.Sprintf("%d. %s", i+1, s)
@@ -683,7 +687,7 @@ const instanceLockTimeout = 3 * time.Second
 
 // otherInstanceNames 是本程序可能以之运行的文件名。
 // 分发名是 KfuPetInstall.exe；装进安装目录的常驻副本、以及交棒用的临时副本都叫 KfuPetUpdate.exe。
-var otherInstanceNames = []string{"KfuPetInstall.exe", updaterName}
+var otherInstanceNames = []string{appinfo.InstallerAssetName, appinfo.UpdaterName}
 
 // acquireInstanceLock 抢单实例锁。同一时刻只允许一个实例改动安装目录：
 // 两个实例同时安装/卸载会争抢同一个安装目录，而且常驻副本正在运行时，
@@ -745,7 +749,7 @@ func run() int {
 	// 先交棒给临时副本：运行中的 exe 映像被占用，不搬走就会卡住整个操作。
 	// （relayToTemp 内部会先放锁，副本才拿得到。）
 	if cmd.modifiesInstallDir() {
-		if dir := resolveInstallDir(cmd); dir != "" && isSelfWithin(dir) {
+		if dir := resolveInstallDir(cmd); dir != "" && fsx.IsSelfWithin(dir) {
 			if err := relayToTemp(cmd); err != nil {
 				winapi.NotifyError("KfuPet 无法继续", err.Error())
 				return 1
@@ -787,7 +791,7 @@ func runGUI(cmd command) {
 	w.SetFixedSize(true)
 	w.CenterOnScreen()
 
-	checker := newUpdateChecker()
+	checker := release.NewChecker()
 
 	var state appState
 	var render func()
@@ -982,13 +986,13 @@ func runGUI(cmd command) {
 
 		shownAt := time.Now() // 记录闪屏开始时刻，用于保证最短展示时长
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), release.CheckTimeout)
 			defer cancel()
 
 			// 本地注册表与运行环境检查都很快，与远端查询一并在后台完成，避免阻塞界面。
 			st := detectInstallState()
 			env := dotnet.Detect()
-			rel, err := checker.check(ctx)
+			rel, err := checker.Check(ctx)
 
 			// 查询提前完成时，补足剩余时长再切换，避免闪屏一闪而过
 			if remain := minSplashDuration - time.Since(shownAt); remain > 0 {
@@ -1044,7 +1048,7 @@ func runGUI(cmd command) {
 		if opts.InstallEnv {
 			firstStage = stageEnvDownloading
 		}
-		state.progress = installProgress{Stage: firstStage}
+		state.progress = progress.Progress{Stage: firstStage}
 		installing = nil // 强制重建安装中页面（步骤数随选项变化）
 		render()
 
@@ -1052,7 +1056,7 @@ func runGUI(cmd command) {
 			ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 			defer cancel()
 
-			res, err := installKfuPet(ctx, rel, installDir, opts, func(p installProgress) {
+			res, err := installKfuPet(ctx, rel, installDir, opts, func(p progress.Progress) {
 				fyne.Do(func() {
 					state.progress = p
 					// 原地更新，不整页重建：步骤画勾、流光等动画才能连续播放
@@ -1097,7 +1101,7 @@ func runGUI(cmd command) {
 		state.warnings = nil
 		// 声明"正在干活"：升级期间别的实例不许把本进程结束掉。
 		winapi.MarkBusy()
-		state.progress = installProgress{Stage: upgradeStages(state.waitKfuPet)[0]}
+		state.progress = progress.Progress{Stage: upgradeStages(state.waitKfuPet)[0]}
 		installing = nil // 强制重建进行中页面（步骤清单与安装不同）
 		render()
 
@@ -1105,7 +1109,7 @@ func runGUI(cmd command) {
 			ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 			defer cancel()
 
-			out, err := upgradeKfuPet(ctx, checker, dir, cmd.WaitPIDs, killConfirm(w), func(p installProgress) {
+			out, err := upgradeKfuPet(ctx, checker, dir, cmd.WaitPIDs, killConfirm(w), func(p progress.Progress) {
 				fyne.Do(func() {
 					state.progress = p
 					// 原地更新，不整页重建：步骤画勾、流光等动画才能连续播放
@@ -1200,7 +1204,7 @@ func runGUI(cmd command) {
 		state.warnings = nil
 		// 声明"正在干活"：修复期间别的实例不许把本进程结束掉。
 		winapi.MarkBusy()
-		state.progress = installProgress{Stage: repairStagesFor(plan.needsCoreDownload(), plan.updater)[0]}
+		state.progress = progress.Progress{Stage: repairStagesFor(plan.needsCoreDownload(), plan.updater)[0]}
 		installing = nil // 强制重建进行中页面（步骤清单按是否需要下载而定）
 		render()
 
@@ -1208,7 +1212,7 @@ func runGUI(cmd command) {
 			ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 			defer cancel()
 
-			res, err := repairKfuPet(ctx, plan, func(p installProgress) {
+			res, err := repairKfuPet(ctx, plan, func(p progress.Progress) {
 				fyne.Do(func() {
 					state.progress = p
 					// 原地更新，不整页重建：步骤画勾、流光等动画才能连续播放
@@ -1265,7 +1269,7 @@ func runGUI(cmd command) {
 
 		// 本程序就住在安装目录里时（常驻副本），它删不掉自己正在运行的文件：
 		// 交棒给临时副本静默卸载，本界面随即退出；结果由副本弹窗告知。
-		if isSelfWithin(installDir) {
+		if fsx.IsSelfWithin(installDir) {
 			err := relayToTemp(command{
 				Action:    actionUninstall,
 				Dir:       installDir,

@@ -9,6 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"kfupet-installer/internal/appinfo"
+	"kfupet-installer/internal/fsx"
+	"kfupet-installer/internal/progress"
+	"kfupet-installer/internal/release"
 	"kfupet-installer/internal/version"
 	"kfupet-installer/internal/winapi"
 	"kfupet-installer/internal/winreg"
@@ -24,8 +28,8 @@ const killWaitTimeout = 5 * time.Second
 
 // 升级流程特有的两个阶段；其后的阶段与安装完全一致（见 upgradeStages）。
 const (
-	stageWaitingKfuPet   installStage = "正在等待 KfuPet 退出"
-	stageCheckingVersion installStage = "正在检查新版本"
+	stageWaitingKfuPet   progress.Stage = "正在等待 KfuPet 退出"
+	stageCheckingVersion progress.Stage = "正在检查新版本"
 )
 
 // killConfirmFunc 在等待进程退出超时后询问用户是否强行终止，返回 true 表示同意。
@@ -63,8 +67,8 @@ func upgradeInstallOptions() installOptions {
 // upgradeStages 返回升级流程的步骤清单。
 // 由桌宠拉起（要等它让位）时多一步等待；从主界面直接升级时本就没有别的进程在跑，
 // 不需要这一步。其余步骤与安装共用，且升级不装运行环境、不建快捷方式，会自动跳过。
-func upgradeStages(waitKfuPet bool) []installStage {
-	stages := make([]installStage, 0, len(installStages)+2)
+func upgradeStages(waitKfuPet bool) []progress.Stage {
+	stages := make([]progress.Stage, 0, len(installStages)+2)
 	if waitKfuPet {
 		stages = append(stages, stageWaitingKfuPet)
 	}
@@ -75,7 +79,7 @@ func upgradeStages(waitKfuPet bool) []installStage {
 // kfuPetRunning 判断安装目录内的 KfuPet 是否正在运行。
 // 升级要整体替换安装目录，正在运行的 exe 映像替换不掉，因此动手前先拦住用户。
 func kfuPetRunning(installDir string) bool {
-	return isExecutableBusy(filepath.Join(installDir, executableName))
+	return fsx.IsFileBusy(filepath.Join(installDir, appinfo.ExeName))
 }
 
 // localVersion 返回注册表记录的本地版本号；记录不存在或未记版本时返回空串。
@@ -100,7 +104,7 @@ func compareUpgrade(local, remote string) upgradeCheck {
 
 // upgradeKfuPet 执行一次升级：等桌宠让位 → 查最新版本 → 版本比较 → 需要时整体安装。
 // 远端不高于本地时不做任何改动，由调用方按 outcome.check 给出对应提示。
-func upgradeKfuPet(ctx context.Context, checker *updateChecker, installDir string, waitPIDs []int, confirmKill killConfirmFunc, report progressFunc) (upgradeOutcome, error) {
+func upgradeKfuPet(ctx context.Context, checker *release.Checker, installDir string, waitPIDs []int, confirmKill killConfirmFunc, report progress.Func) (upgradeOutcome, error) {
 	var out upgradeOutcome
 	if strings.TrimSpace(installDir) == "" {
 		return out, errors.New("未找到 KfuPet 的安装位置，无法升级")
@@ -109,14 +113,14 @@ func upgradeKfuPet(ctx context.Context, checker *updateChecker, installDir strin
 	// 桌宠会先自行退出再让我们动手，这里等它真正让位。
 	// 没有 --wait-pid（从主界面点升级）时无需等待，占用检测由安装流程兜底。
 	if len(waitPIDs) > 0 {
-		reportStage(report, stageWaitingKfuPet)
+		progress.Report(report, stageWaitingKfuPet)
 		if err := waitTargetsExit(ctx, waitPIDs, confirmKill); err != nil {
 			return out, err
 		}
 	}
 
-	reportStage(report, stageCheckingVersion)
-	rel, err := checker.check(ctx)
+	progress.Report(report, stageCheckingVersion)
+	rel, err := checker.Check(ctx)
 	if err != nil {
 		return out, err
 	}

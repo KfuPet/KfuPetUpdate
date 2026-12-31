@@ -1,46 +1,17 @@
-package main
+package release
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"kfupet-installer/internal/version"
-	"kfupet-installer/internal/winapi"
 	"net/http"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"kfupet-installer/internal/version"
+	"kfupet-installer/internal/winapi"
 )
-
-// 查询整个流程允许的最长时间（覆盖所有更新源）。
-const checkTimeout = 30 * time.Second
-
-// artifact 是发布版中的一个可下载产物（安装包等）。
-type artifact struct {
-	Name        string // 附件名
-	DownloadURL string // 下载直链
-	Size        int64  // 字节数
-	Digest      string // GitHub 提供的摘要，形如 "sha256:..."，可能为空
-}
-
-type releaseInfo struct {
-	Version        string     // 远端版本号
-	ReleasePageURL string     // 发布页地址
-	ReleaseNotes   string     // 更新说明
-	PublishedAt    time.Time  // 发布时间（UTC），未知时为零值
-	Artifacts      []artifact // 发布版中的可下载产物
-	Mirrors        []artifact // 其它源提供的同名产物，供下载失败时换源重试
-}
-
-// updateSource 更新源接口：获取远端最新发布信息。
-type updateSource interface {
-	fetchLatest(ctx context.Context) (*releaseInfo, error)
-}
 
 // 目标仓库：https://github.com/KfuPet/KfuPet
 const (
@@ -62,24 +33,29 @@ const (
 	giteeRepo  = "kfu-pet"
 )
 
-// GitHub 源的超时收得比国内镜像（GitCode / Gitee）紧：国内直连 GitHub 常被阻断，
-// 干等下去只会拖慢回退速度。代价是 GitHub 可达但慢于这个值时会被判为失败，
-// 它的版本也随之退出比较（见 check 的"取最新版本"）——镜像若落后于主源，
+// githubTimeout 是 GitHub 源的超时，收得比国内镜像（GitCode / Gitee）紧：
+// 国内直连 GitHub 常被阻断，干等下去只会拖慢回退速度。代价是 GitHub 可达但慢于这个值时
+// 会被判为失败，它的版本也随之退出比较（见 Check 的"取最新版本"）——镜像若落后于主源，
 // 用户会被告知"已是最新"。
-const gitHubTimeout = 3 * time.Second
+const githubTimeout = 3 * time.Second
 
-// gitHubSource 从 GitHub Releases 获取最新版本信息。
-type gitHubSource struct {
+// Source 更新源接口：获取远端最新发布信息。
+type Source interface {
+	FetchLatest(ctx context.Context) (*Info, error)
+}
+
+// githubSource 从 GitHub Releases 获取最新版本信息。
+type githubSource struct {
 	client *http.Client
 }
 
-func newGitHubSource() *gitHubSource {
-	return &gitHubSource{
-		client: &http.Client{Timeout: gitHubTimeout},
+func newGithubSource() *githubSource {
+	return &githubSource{
+		client: &http.Client{Timeout: githubTimeout},
 	}
 }
 
-func (s *gitHubSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
+func (s *githubSource) FetchLatest(ctx context.Context) (*Info, error) {
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest",
 		githubOwner, githubRepo)
 
@@ -119,7 +95,7 @@ func (s *gitHubSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
 		return nil, fmt.Errorf("GitHub 响应中缺少 tag_name")
 	}
 
-	rel := &releaseInfo{
+	rel := &Info{
 		Version:        data.TagName,
 		ReleasePageURL: data.HTMLURL,
 		ReleaseNotes:   data.Body,
@@ -131,7 +107,7 @@ func (s *gitHubSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
 		if a.Name == "" || a.BrowserDownloadURL == "" {
 			continue
 		}
-		rel.Artifacts = append(rel.Artifacts, artifact{
+		rel.Artifacts = append(rel.Artifacts, Artifact{
 			Name:        a.Name,
 			DownloadURL: a.BrowserDownloadURL,
 			Size:        a.Size,
@@ -139,172 +115,6 @@ func (s *gitHubSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
 		})
 	}
 	return rel, nil
-}
-
-// assetSuffix 返回当前平台安装包应有的文件名后缀，如 "-windows-amd64.zip"。
-func assetSuffix() string {
-	return fmt.Sprintf("-%s-%s.zip", runtime.GOOS, runtime.GOARCH)
-}
-
-// artifactFor 挑出当前平台对应的安装包。
-// 必须按后缀匹配：GitHub 的 Release 除自上传附件外还会附带
-// "Source code (zip)" 等源码包，用"第一个 zip"之类的宽泛规则会挑错。
-func (r *releaseInfo) artifactFor() (*artifact, error) {
-	suffix := assetSuffix()
-	for i := range r.Artifacts {
-		if strings.HasSuffix(r.Artifacts[i].Name, suffix) {
-			return &r.Artifacts[i], nil
-		}
-	}
-	return nil, fmt.Errorf("发布版 %s 未提供当前平台（%s-%s）的安装包",
-		r.Version, runtime.GOOS, runtime.GOARCH)
-}
-
-// artifactsFor 返回当前平台安装包的全部候选直链：选定源在前，镜像源按源顺序追加。
-// 下载层按这个顺序逐个尝试；与 artifactFor 的区别是它不会在第一个匹配处停下。
-func (r *releaseInfo) artifactsFor() []artifact {
-	suffix := assetSuffix()
-	var out []artifact
-	appendMatching := func(list []artifact) {
-		for i := range list {
-			if strings.HasSuffix(list[i].Name, suffix) {
-				out = append(out, list[i])
-			}
-		}
-	}
-	appendMatching(r.Artifacts)
-	appendMatching(r.Mirrors)
-	return out
-}
-
-// manifestName 是随发布版一起上传的哈希清单文件名（由 gen-manifest.ps1 生成）。
-const manifestName = "KfuPet-manifest.json"
-
-// manifestTimeout 是取清单的时限。清单只有 1 KB 上下，重试也便宜，
-// 因此给得比安装包下载短得多：拿不到就退回发布信息里能用的校验手段。
-const manifestTimeout = 10 * time.Second
-
-// manifestMaxBytes 是清单体积上限，防止把别的文件（HTML 错误页、压缩包等）整个读进内存。
-const manifestMaxBytes = 256 << 10
-
-// fileDigest 是清单中单个文件的哈希与大小。
-type fileDigest struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-}
-
-// installerDigest 是清单中随包发布的安装器（本程序自身）的信息。
-// 安装/升级/修复据此判断机上的常驻副本是否该换成发布版这一份。
-type installerDigest struct {
-	Name    string `json:"name"`
-	SHA256  string `json:"sha256"`
-	Size    int64  `json:"size"`
-	Version string `json:"version"`
-}
-
-// releaseManifest 是发布版附带的哈希清单：压缩包自身的 sha256、
-// 包内根级文件的逐个哈希（后者供「修复」比对），以及安装器自身的信息。
-type releaseManifest struct {
-	Version   string           `json:"version"`
-	ZipSHA256 string           `json:"zipSha256"`
-	Files     []fileDigest     `json:"files"`
-	Installer *installerDigest `json:"installer"`
-}
-
-// manifestCandidates 返回哈希清单的候选直链：选定源在前，镜像源按源顺序追加。
-func (r *releaseInfo) manifestCandidates() []artifact {
-	var out []artifact
-	appendMatching := func(list []artifact) {
-		for i := range list {
-			if list[i].Name == manifestName {
-				out = append(out, list[i])
-			}
-		}
-	}
-	appendMatching(r.Artifacts)
-	appendMatching(r.Mirrors)
-	return out
-}
-
-// fetchManifest 取回本次发布版的哈希清单。
-// 取不到（旧发布版没带清单，或所有源都不可达）时返回错误，
-// 由调用方退回原有校验，不影响安装本身。
-func fetchManifest(ctx context.Context, rel *releaseInfo) (*releaseManifest, error) {
-	if rel == nil {
-		return nil, errors.New("缺少发布信息，无法获取哈希清单")
-	}
-	candidates := rel.manifestCandidates()
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("发布版 %s 未附带 %s", rel.Version, manifestName)
-	}
-
-	var fails []string
-	for _, art := range candidates {
-		man, err := downloadManifest(ctx, art)
-		if err == nil {
-			// 清单版本必须与本次发布一致：镜像源若挂着旧清单，
-			// 会把版本不符的包判成"校验通过"。
-			if want := normalizeVersion(rel.Version); man.Version != want {
-				err = fmt.Errorf("清单版本 %s 与发布版 %s 不符", man.Version, want)
-			} else {
-				return man, nil
-			}
-		}
-		fails = append(fails, fmt.Sprintf("%s：%v", urlHost(art.DownloadURL), err))
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	return nil, fmt.Errorf("获取哈希清单失败（%s）", strings.Join(fails, "；"))
-}
-
-// downloadManifest 从单个直链取回并解析清单。
-// 选定源的接口附带摘要时（目前只有 GitHub 提供）会据此确认取回的字节没有被截断或篡改。
-func downloadManifest(ctx context.Context, art artifact) (*releaseManifest, error) {
-	ctx, cancel := context.WithTimeout(ctx, manifestTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, art.DownloadURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "KfuPetUpdate-Updater")
-
-	// 三个源的直链都会 302 到实际存储，需跟随重定向，因此用默认 client。
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, manifestMaxBytes))
-	if err != nil {
-		return nil, err
-	}
-	if want := sha256Hex(art.Digest); want != "" {
-		sum := sha256.Sum256(body)
-		if hex.EncodeToString(sum[:]) != want {
-			return nil, errors.New("清单内容与发布信息不符")
-		}
-	}
-
-	var man releaseManifest
-	if err := json.Unmarshal(body, &man); err != nil {
-		return nil, fmt.Errorf("清单无法解析：%w", err)
-	}
-	if man.ZipSHA256 == "" {
-		return nil, errors.New("清单中缺少压缩包哈希")
-	}
-	return &man, nil
-}
-
-// normalizeVersion 去掉版本号的 v 前缀，注册表中统一存不带前缀的形式。
-func normalizeVersion(version string) string {
-	return strings.TrimPrefix(strings.TrimSpace(version), "v")
 }
 
 // gitcodeSource 从 GitCode Releases 获取最新版本信息。
@@ -321,7 +131,7 @@ func newGitcodeSource() *gitcodeSource {
 	}
 }
 
-func (s *gitcodeSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
+func (s *gitcodeSource) FetchLatest(ctx context.Context) (*Info, error) {
 	apiURL := fmt.Sprintf("https://api.gitcode.com/api/v5/repos/%s/%s/releases/latest",
 		gitcodeOwner, gitcodeRepo)
 
@@ -357,7 +167,7 @@ func (s *gitcodeSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
 		return nil, fmt.Errorf("GitCode 响应中缺少 tag_name")
 	}
 
-	rel := &releaseInfo{
+	rel := &Info{
 		Version: data.TagName,
 		// GitCode 的发布版对象不含 html_url，按 tag 拼发布页地址。
 		ReleasePageURL: fmt.Sprintf("https://gitcode.com/%s/%s/releases/%s",
@@ -373,7 +183,7 @@ func (s *gitcodeSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
 		if a.Name == "" || a.BrowserDownloadURL == "" {
 			continue
 		}
-		rel.Artifacts = append(rel.Artifacts, artifact{
+		rel.Artifacts = append(rel.Artifacts, Artifact{
 			Name:        a.Name,
 			DownloadURL: a.BrowserDownloadURL,
 		})
@@ -395,7 +205,7 @@ func newGiteeSource() *giteeSource {
 	}
 }
 
-func (s *giteeSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
+func (s *giteeSource) FetchLatest(ctx context.Context) (*Info, error) {
 	apiURL := fmt.Sprintf("https://gitee.com/api/v5/repos/%s/%s/releases/latest",
 		giteeOwner, giteeRepo)
 
@@ -431,7 +241,7 @@ func (s *giteeSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
 		return nil, fmt.Errorf("Gitee 响应中缺少 tag_name")
 	}
 
-	rel := &releaseInfo{
+	rel := &Info{
 		Version: data.TagName,
 		// Gitee 的发布版对象不含 html_url，按 tag 拼发布页地址。
 		ReleasePageURL: fmt.Sprintf("https://gitee.com/%s/%s/releases/tag/%s",
@@ -445,7 +255,7 @@ func (s *giteeSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
 		if a.Name == "" || a.BrowserDownloadURL == "" {
 			continue
 		}
-		rel.Artifacts = append(rel.Artifacts, artifact{
+		rel.Artifacts = append(rel.Artifacts, Artifact{
 			Name:        a.Name,
 			DownloadURL: a.BrowserDownloadURL,
 		})
@@ -456,16 +266,17 @@ func (s *giteeSource) fetchLatest(ctx context.Context) (*releaseInfo, error) {
 // namedSource 是带名称的更新源，失败时用于输出可读的错误信息。
 type namedSource struct {
 	name   string
-	source updateSource
+	source Source
 }
 
-// updateChecker 依次尝试多个更新源：顺序随当前地区而定（见 preferredSources）。
-type updateChecker struct {
+// Checker 依次尝试多个更新源：顺序随当前地区而定（见 preferredSources）。
+type Checker struct {
 	sources []namedSource
 }
 
-func newUpdateChecker() *updateChecker {
-	return &updateChecker{sources: preferredSources()}
+// NewChecker 按当前地区确定源的优先顺序，创建一个更新检查器。
+func NewChecker() *Checker {
+	return &Checker{sources: preferredSources()}
 }
 
 // preferredSources 按当前地区给出更新源的优先顺序。
@@ -474,7 +285,7 @@ func newUpdateChecker() *updateChecker {
 // 顺序只决定"谁是选定源"（报谁的版本、下载候选谁排前面），三个源始终并发查询，
 // 排在后面的源只是退居镜像位，不会因此不查，换序也就不额外花时间。
 func preferredSources() []namedSource {
-	github := namedSource{name: "GitHub", source: newGitHubSource()}
+	github := namedSource{name: "GitHub", source: newGithubSource()}
 	gitcode := namedSource{name: "GitCode", source: newGitcodeSource()}
 	gitee := namedSource{name: "Gitee", source: newGiteeSource()}
 	if winapi.IsChinaRegion() {
@@ -483,14 +294,14 @@ func preferredSources() []namedSource {
 	return []namedSource{github, gitcode, gitee}
 }
 
-// check 并发查询全部更新源，返回以最新版本为准的发布信息。
+// Check 并发查询全部更新源，返回以最新版本为准的发布信息。
 // 并发只为省掉串行等待：选定源由 sources 的顺序决定，与谁先返回无关。
 // 选定源取"最新版本内优先级最高的源"，其余源的同名产物收进 Mirrors，
 // 供下载层在某个源连不上时换源。
-func (c *updateChecker) check(ctx context.Context) (*releaseInfo, error) {
+func (c *Checker) Check(ctx context.Context) (*Info, error) {
 	// 每个 goroutine 只写自己那一位，无需加锁。
 	type sourceResult struct {
-		rel *releaseInfo
+		rel *Info
 		err error
 	}
 	results := make([]sourceResult, len(c.sources))
@@ -499,7 +310,7 @@ func (c *updateChecker) check(ctx context.Context) (*releaseInfo, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i].rel, results[i].err = c.sources[i].source.fetchLatest(ctx)
+			results[i].rel, results[i].err = c.sources[i].source.FetchLatest(ctx)
 		}()
 	}
 	wg.Wait()
@@ -519,8 +330,8 @@ func (c *updateChecker) check(ctx context.Context) (*releaseInfo, error) {
 
 	// 按源优先级归集结果，而不是按返回先后。
 	var (
-		primary *releaseInfo
-		mirrors []artifact
+		primary *Info
+		mirrors []Artifact
 		fails   []string
 	)
 	for i, ns := range c.sources {

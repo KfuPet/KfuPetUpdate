@@ -76,12 +76,17 @@ go generate ./...
 - `build.ps1`：一键构建（按需重生成 syso → 打包 exe）；须保持 UTF-8 with BOM
 - `gen-manifest.ps1`：生成发布清单；须保持 UTF-8 with BOM
 - `test-upgrade.bat`：本地伪造一次安装，用于测升级/修复/卸载；须保持纯 ASCII（cmd 解析多字节字符会错位）
-- `cmd/KfuPetInstall/`：主程序，唯一编译入口
-  - `main.go` 界面与状态机；`installer.go` 安装流程；`update.go` 多源查询与清单解析
-  - `upgrade.go` / `upgrade_ui.go` 升级；`repair.go` / `repair_ui.go` 修复
-  - `uninstall.go` 卸载；`cli.go` 命令行；`selfcopy.go` 自身复制与临时副本
-  - `install.go` 安装状态检测；`updater.go` 更新程序自身的更新；`shortcut_windows.go` 快捷方式
-  - `app.rc` / `app.manifest` / `app_windows_amd64.syso` 资源；`icon/` 图标素材
+- `cmd/KfuPetInstall/`：主程序，唯一编译入口，只保留界面与装配
+  - `main.go` 界面与状态机；`installer.go` 安装流程编排；`upgrade.go` / `upgrade_ui.go` 升级
+  - `repair.go` / `repair_ui.go` 修复；`uninstall.go` 卸载；`cli.go` 命令行
+  - `selfcopy.go` 临时副本交棒与残留清理；`install.go` 安装状态检测；`updater.go` 常驻副本自身的更新
+  - `shortcut_windows.go` 快捷方式；`app.rc` / `app.manifest` / `app_windows_amd64.syso` 资源；`icon/` 图标素材
+- `internal/appinfo/`：跨包共用的固定名称（本体、常驻副本、清单文件名等）
+- `internal/progress/`：进度契约——阶段类型、进度结构与汇报回调
+- `internal/release/`：三个更新源、发布信息、哈希清单与安装包校验
+- `internal/download/`：下载重试、多候选探测与字节进度
+- `internal/archive/`：安装包解压、顶层目录剥壳与 zip-slip 防护
+- `internal/fsx/`：自身路径判断、原子替换、落盘复制与占用检测
 - `internal/version/`：版本号归一与比较
 - `internal/winapi/`：单实例锁与忙闲标记、系统弹窗、进程启动/等待/终止、临时副本自删、PE 版本资源读取、系统地区判定
 - `internal/winreg/`：安装记录与标准卸载入口（HKLM 为主、兼容 HKCU，固定 64 位视图，写后落盘）

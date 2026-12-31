@@ -12,11 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"kfupet-installer/internal/appinfo"
 	"kfupet-installer/internal/winapi"
 )
-
-// shortcutName 是快捷方式的文件名（不含 .lnk）。
-const shortcutName = "KfuPet"
 
 // shortcutTarget 描述一个快捷方式落点。
 // 装在 %ProgramFiles%（机装）的程序，快捷方式也应建在"所有用户"目录下：
@@ -124,14 +122,14 @@ func createShortcutsAt(installDir string, targets []shortcutTarget) error {
 	script.WriteString("$shell = New-Object -ComObject WScript.Shell\n")
 	for _, t := range targets {
 		writeDirResolve(&script, t)
-		fmt.Fprintf(&script, "$lnk = $shell.CreateShortcut((Join-Path $dir '%s.lnk'))\n", shortcutName)
+		fmt.Fprintf(&script, "$lnk = $shell.CreateShortcut((Join-Path $dir '%s.lnk'))\n", appinfo.ShortcutName)
 		script.WriteString("$lnk.TargetPath = $env:KFUPET_TARGET\n")
 		script.WriteString("$lnk.WorkingDirectory = $env:KFUPET_WORKDIR\n")
 		script.WriteString("$lnk.Save()\n")
 	}
 
 	env := []string{
-		"KFUPET_TARGET=" + filepath.Join(installDir, executableName),
+		"KFUPET_TARGET=" + filepath.Join(installDir, appinfo.ExeName),
 		"KFUPET_WORKDIR=" + installDir,
 	}
 	if err := withShortcutRetry(func() error {
@@ -162,7 +160,7 @@ func shortcutStates(installDir string) (map[string]shortcutState, error) {
 		// $dir 可能为空（取不到该文件夹），此时保持 missing，不当成错误。
 		script.WriteString("$state = 'missing'\n")
 		script.WriteString("$lnk = ''\n")
-		fmt.Fprintf(&script, "if ($dir) { $lnk = Join-Path $dir '%s.lnk' }\n", shortcutName)
+		fmt.Fprintf(&script, "if ($dir) { $lnk = Join-Path $dir '%s.lnk' }\n", appinfo.ShortcutName)
 		script.WriteString("if ($lnk -and (Test-Path -LiteralPath $lnk)) {\n")
 		script.WriteString("  if ($shell.CreateShortcut($lnk).TargetPath -eq $env:KFUPET_TARGET) { $state = 'ok' } else { $state = 'wrong' }\n")
 		script.WriteString("}\n")
@@ -170,7 +168,7 @@ func shortcutStates(installDir string) (map[string]shortcutState, error) {
 	}
 
 	out, err := runPowerShellOutput(script.String(), []string{
-		"KFUPET_TARGET=" + filepath.Join(installDir, executableName),
+		"KFUPET_TARGET=" + filepath.Join(installDir, appinfo.ExeName),
 	})
 	if err != nil {
 		return nil, err
@@ -203,7 +201,7 @@ func removeShortcuts() error {
 		writeDirResolve(&script, t)
 		// 取不到目录就跳过：删除是尽力而为，不该因此判定卸载失败。
 		script.WriteString("if ($dir) {\n")
-		fmt.Fprintf(&script, "$lnk = Join-Path $dir '%s.lnk'\n", shortcutName)
+		fmt.Fprintf(&script, "$lnk = Join-Path $dir '%s.lnk'\n", appinfo.ShortcutName)
 		script.WriteString("if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }\n")
 		script.WriteString("}\n")
 	}

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"kfupet-installer/internal/appinfo"
+	"kfupet-installer/internal/fsx"
 	"kfupet-installer/internal/winapi"
 	"kfupet-installer/internal/winreg"
 )
@@ -40,9 +42,9 @@ func uninstallEntryFor(installDir, version string) winreg.UninstallEntry {
 	return winreg.UninstallEntry{
 		DisplayName: "KfuPet",
 		// 路径可能含空格，用双引号包起来；注意别用 %q，它会把反斜杠转义掉。
-		UninstallString: fmt.Sprintf(`"%s" --action=uninstall`, filepath.Join(installDir, updaterName)),
+		UninstallString: fmt.Sprintf(`"%s" --action=uninstall`, filepath.Join(installDir, appinfo.UpdaterName)),
 		DisplayVersion:  version,
-		DisplayIcon:     filepath.Join(installDir, executableName),
+		DisplayIcon:     filepath.Join(installDir, appinfo.ExeName),
 		Publisher:       "KfuPet",
 		EstimatedSize:   dirSizeKB(installDir),
 	}
@@ -79,7 +81,7 @@ func dirSizeKB(dir string) uint32 {
 func terminateKfuPet(installDir string) error {
 	deadline := time.Now().Add(killWaitTimeout)
 	for {
-		pid := winapi.FindOtherProcessPID([]string{executableName})
+		pid := winapi.FindOtherProcessPID([]string{appinfo.ExeName})
 		if pid == 0 {
 			// 进程列表里没有 KfuPet：要么它刚好自己退了，要么占用来自别处（如杀软）。
 			// 后者不能当成已解决，否则调用方会反复弹询问框。
@@ -109,13 +111,13 @@ func terminateKfuPet(installDir string) error {
 // （注册表记录仍要清，否则「应用和功能」里会留一条卸不掉的条目）。
 func uninstallKfuPet(installDir string, opts uninstallOptions) ([]string, error) {
 	// 程序正在运行时文件被占用，先让用户退出。
-	if isExecutableBusy(filepath.Join(installDir, executableName)) {
+	if fsx.IsFileBusy(filepath.Join(installDir, appinfo.ExeName)) {
 		return nil, fmt.Errorf("KfuPet 正在运行，请先退出后再卸载")
 	}
 
 	// 自身就在安装目录里时删不掉自己，会留下删了一半的目录且注册表未清。
 	// 正常流程中调用方已交棒给临时副本，这里只是兜底。
-	if isSelfWithin(installDir) {
+	if fsx.IsSelfWithin(installDir) {
 		return nil, fmt.Errorf("更新程序正运行于安装目录内，无法删除该目录")
 	}
 

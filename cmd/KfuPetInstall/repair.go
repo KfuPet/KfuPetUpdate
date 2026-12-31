@@ -4,34 +4,38 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"kfupet-installer/internal/appinfo"
+	"kfupet-installer/internal/archive"
+	"kfupet-installer/internal/fsx"
+	"kfupet-installer/internal/progress"
+	"kfupet-installer/internal/release"
 	"kfupet-installer/internal/version"
 	"kfupet-installer/internal/winreg"
 )
 
 // 修复流程特有的阶段。
 const (
-	stageRepairChecking installStage = "正在检查安装完整性"
-	stageRepairCore     installStage = "正在修复程序文件"
-	stageRepairLocal    installStage = "正在修复安装信息"
+	stageRepairChecking progress.Stage = "正在检查安装完整性"
+	stageRepairCore     progress.Stage = "正在修复程序文件"
+	stageRepairLocal    progress.Stage = "正在修复安装信息"
 )
 
 // coreFileNames 是随包发布、由安装器管理的根级文件。
 // 只在一个地方用到：拿不到哈希清单（无网）时的存在性检查。
 // 正常情况下以清单为准，清单才是发布方说"该有哪些文件"的地方。
 var coreFileNames = []string{
-	executableName, "KfuPet.dll", "KfuPet.deps.json", "KfuPet.runtimeconfig.json",
+	appinfo.ExeName, "KfuPet.dll", "KfuPet.deps.json", "KfuPet.runtimeconfig.json",
 }
 
 // repairStagesFor 返回本次修复的步骤清单。
 // 只修本地项时没有下载/校验/解压这几步，步骤清单也就不该把它们列出来；
 // 补回或更新常驻副本只是放置一个 exe、不需要解压，单独列一步。
-func repairStagesFor(needCoreDownload, updater bool) []installStage {
-	stages := []installStage{stageRepairChecking}
+func repairStagesFor(needCoreDownload, updater bool) []progress.Stage {
+	stages := []progress.Stage{stageRepairChecking}
 	if needCoreDownload {
 		stages = append(stages, stageDownloading, stageVerifying, stageExtracting, stageRepairCore)
 	}
@@ -58,8 +62,8 @@ type repairPlan struct {
 	coreMissing    []string // 未能校验时，仅凭存在性发现的缺失文件
 	coreSkipReason string   // 非空表示本体文件本次没能校验，值为原因（用于提示文案）
 
-	rel *releaseInfo     // 发布信息；仅本地修复时为 nil
-	man *releaseManifest // 哈希清单；仅本地修复时为 nil
+	rel *release.Info     // 发布信息；仅本地修复时为 nil
+	man *release.Manifest // 哈希清单；仅本地修复时为 nil
 }
 
 // needsWork 表示体检发现了需要修复的问题。
@@ -89,7 +93,7 @@ func (p repairPlan) summary() []string {
 		if p.updaterPkg {
 			lines = append(lines, updaterUpdateText(p.man))
 		} else {
-			lines = append(lines, "补回常驻更新程序 "+updaterName)
+			lines = append(lines, "补回常驻更新程序 "+appinfo.UpdaterName)
 		}
 	}
 	for _, t := range p.shortcuts {
@@ -106,9 +110,9 @@ func (p repairPlan) summary() []string {
 
 // updaterUpdateText 描述"常驻更新程序将换成发布版这一份"。
 // 本机版本读得到时把两个版本都列出来——这句话是用户唯一能看到的"更新程序也有版本"的地方。
-func updaterUpdateText(man *releaseManifest) string {
+func updaterUpdateText(man *release.Manifest) string {
 	if man == nil || man.Installer == nil || strings.TrimSpace(man.Installer.Version) == "" {
-		return "更新常驻更新程序 " + updaterName
+		return "更新常驻更新程序 " + appinfo.UpdaterName
 	}
 	if own := updaterOwnVersion(); own != "" {
 		return fmt.Sprintf("更新常驻更新程序 %s → %s",
@@ -119,12 +123,12 @@ func updaterUpdateText(man *releaseManifest) string {
 
 // versionChanged 表示修复会改变记录的版本号（修复按线上最新版进行）。
 func (p repairPlan) versionChanged() bool {
-	return p.version != "" && p.version != normalizeVersion(p.localVer)
+	return p.version != "" && p.version != version.Normalize(p.localVer)
 }
 
 // versionText 把版本号整理成展示文案；空值说明未知。
 func versionText(v string) string {
-	v = normalizeVersion(v)
+	v = version.Normalize(v)
 	if v == "" {
 		return "未知"
 	}
@@ -138,7 +142,7 @@ func (p repairPlan) downloadSize() int64 {
 	}
 	var total int64
 	if p.needsCoreDownload() {
-		if art, err := p.rel.artifactFor(); err == nil {
+		if art, err := p.rel.ArtifactFor(); err == nil {
 			total += art.Size
 		}
 	}
@@ -153,13 +157,13 @@ func (p repairPlan) downloadSize() int64 {
 // 本体文件按发布版附带的哈希清单逐个核对——这是唯一能发现"文件在但内容坏了"
 // 的手段；取不到清单时（无网、或旧发布版没带清单）退回存在性检查，且不覆盖文件：
 // 没有可信来源时硬写，可能把好文件写坏。
-func inspectInstall(ctx context.Context, checker *updateChecker, installDir, localVer string, report progressFunc) repairPlan {
+func inspectInstall(ctx context.Context, checker *release.Checker, installDir, localVer string, report progress.Func) repairPlan {
 	p := repairPlan{
 		installDir: installDir,
 		localVer:   localVer,
-		version:    normalizeVersion(localVer),
+		version:    version.Normalize(localVer),
 	}
-	reportStage(report, stageRepairChecking)
+	progress.Report(report, stageRepairChecking)
 
 	// 快捷方式不依赖网络，任何情况下都能修。
 	inspectShortcuts(&p)
@@ -187,8 +191,8 @@ func inspectInstall(ctx context.Context, checker *updateChecker, installDir, loc
 
 // fetchRepairManifest 取发布信息与哈希清单，成功时顺带把修复的目标版本号定下来。
 // 拿不到时把原因写进 p.coreSkipReason，供界面如实说明"程序文件本次没能校验"。
-func fetchRepairManifest(ctx context.Context, checker *updateChecker, p *repairPlan) *releaseManifest {
-	rel, err := checker.check(ctx)
+func fetchRepairManifest(ctx context.Context, checker *release.Checker, p *repairPlan) *release.Manifest {
+	rel, err := checker.Check(ctx)
 	if err != nil || rel == nil {
 		if err == nil {
 			err = errors.New("未取到发布信息")
@@ -205,13 +209,13 @@ func fetchRepairManifest(ctx context.Context, checker *updateChecker, p *repairP
 		return nil
 	}
 
-	man, err := fetchManifest(ctx, rel)
+	man, err := release.FetchManifest(ctx, rel)
 	if err != nil {
 		p.coreSkipReason = "未能获取哈希清单（" + err.Error() + "）"
 		return nil
 	}
 	p.rel = rel
-	p.version = normalizeVersion(rel.Version)
+	p.version = version.Normalize(rel.Version)
 	return man
 }
 
@@ -220,13 +224,13 @@ func fetchRepairManifest(ctx context.Context, checker *updateChecker, p *repairP
 // （换的是发布版，不是"运行中的这个 exe"，因此不会把更新的副本降级）。
 // 拿不到清单时（无网、旧发布版没带）只能看存在性：缺了或明显是 0 字节的坏文件补回，
 // 其余情况不动——没有可信来源时硬写，可能把新版本写回旧版本。
-func inspectUpdater(p *repairPlan, man *releaseManifest) {
-	path := filepath.Join(p.installDir, updaterName)
-	self, err := selfPath()
+func inspectUpdater(p *repairPlan, man *release.Manifest) {
+	path := filepath.Join(p.installDir, appinfo.UpdaterName)
+	self, err := fsx.SelfPath()
 	if err != nil {
 		return
 	}
-	if samePath(path, self) {
+	if fsx.SamePath(path, self) {
 		return // 本程序就运行在这个位置，它显然在
 	}
 	if man != nil && man.Installer != nil && man.Installer.SHA256 != "" {
@@ -264,8 +268,8 @@ func inspectShortcuts(p *repairPlan) {
 func inspectRegistry(p *repairPlan) {
 	rec, err := winreg.ReadMachineInstallRecord()
 	if err != nil || rec == nil ||
-		!samePath(rec.InstallPath, p.installDir) ||
-		normalizeVersion(rec.DisplayVersion) != p.version {
+		!fsx.SamePath(rec.InstallPath, p.installDir) ||
+		version.Normalize(rec.DisplayVersion) != p.version {
 		p.registry = append(p.registry, "安装记录")
 	}
 
@@ -278,7 +282,7 @@ func inspectRegistry(p *repairPlan) {
 	if entry.DisplayName != want.DisplayName ||
 		entry.UninstallString != want.UninstallString ||
 		entry.DisplayIcon != want.DisplayIcon ||
-		normalizeVersion(entry.DisplayVersion) != p.version {
+		version.Normalize(entry.DisplayVersion) != p.version {
 		p.registry = append(p.registry, "卸载入口")
 	}
 }
@@ -311,7 +315,7 @@ func isFileIntact(path, wantSHA256 string) bool {
 	if wantSHA256 == "" {
 		return true
 	}
-	got, err := fileSHA256(path)
+	got, err := fsx.FileSHA256(path)
 	return err == nil && strings.EqualFold(got, wantSHA256)
 }
 
@@ -323,7 +327,7 @@ type repairResult struct {
 
 // repairKfuPet 执行体检结论：缺什么补什么。
 // 只覆盖校验不通过的文件，安装目录里的其它内容（如 Characters 角色模型）一律不动。
-func repairKfuPet(ctx context.Context, p repairPlan, report progressFunc) (repairResult, error) {
+func repairKfuPet(ctx context.Context, p repairPlan, report progress.Func) (repairResult, error) {
 	res := repairResult{plan: p}
 
 	if p.needsCoreDownload() {
@@ -344,7 +348,7 @@ func repairKfuPet(ctx context.Context, p repairPlan, report progressFunc) (repai
 		}
 	}
 
-	reportStage(report, stageRepairLocal)
+	progress.Report(report, stageRepairLocal)
 	more, err := repairLocalParts(&p)
 	res.warnings = append(warnings, more...)
 	if err != nil {
@@ -357,36 +361,36 @@ func repairKfuPet(ctx context.Context, p repairPlan, report progressFunc) (repai
 // repairCoreFiles 下载发布包，把校验不通过的文件就地覆盖。
 // 先解压到临时暂存目录并逐个确认哈希，再覆盖安装目录——包本身坏了、
 // 或清单与包不是同一次发布时，宁可整体失败，也不要把坏文件写进安装目录。
-func repairCoreFiles(ctx context.Context, p *repairPlan, report progressFunc) error {
+func repairCoreFiles(ctx context.Context, p *repairPlan, report progress.Func) error {
 	if p.rel == nil {
 		return errors.New("缺少发布信息，无法修复程序文件")
 	}
-	art, err := p.rel.artifactFor()
+	art, err := p.rel.ArtifactFor()
 	if err != nil {
 		return err
 	}
 
-	path, err := downloadArtifact(ctx, p.rel.artifactsFor(), kindPackage, report)
+	path, err := downloadArtifact(ctx, p.rel.ArtifactsFor(), kindPackage, report)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(path)
 
-	if err := verifyArchive(path, art, p.man, report); err != nil {
+	if err := release.VerifyArchive(path, art, p.man, report); err != nil {
 		return err
 	}
 
-	reportStage(report, stageExtracting)
-	staging, err := os.MkdirTemp("", tempDirPrefix+"repair-")
+	progress.Report(report, stageExtracting)
+	staging, err := os.MkdirTemp("", appinfo.TempDirPrefix+"repair-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(staging)
-	if err := extractZip(path, staging); err != nil {
+	if err := archive.ExtractZip(path, staging); err != nil {
 		return err
 	}
 
-	reportStage(report, stageRepairCore)
+	progress.Report(report, stageRepairCore)
 	want := make(map[string]string, len(p.man.Files))
 	for _, f := range p.man.Files {
 		want[f.Path] = f.SHA256
@@ -397,7 +401,7 @@ func repairCoreFiles(ctx context.Context, p *repairPlan, report progressFunc) er
 		if !isFileIntact(src, want[name]) {
 			return fmt.Errorf("发布包中的 %s 与哈希清单不符，已放弃修复", name)
 		}
-		if err := replaceFile(src, filepath.Join(p.installDir, filepath.FromSlash(name))); err != nil {
+		if err := fsx.ReplaceFile(src, filepath.Join(p.installDir, filepath.FromSlash(name))); err != nil {
 			return fmt.Errorf("修复 %s 失败：%w", name, err)
 		}
 	}
@@ -429,42 +433,4 @@ func repairLocalParts(p *repairPlan) ([]string, error) {
 		}
 	}
 	return warnings, nil
-}
-
-// replaceFile 用 src 的内容覆盖 dst。
-// 先在同目录下写临时文件再改名：同卷改名是原子操作，不会留下写了一半的文件。
-func replaceFile(src, dst string) error {
-	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(dir, filepath.Base(dst)+".repair-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	// 改名成功后这里什么都删不到，是正常情况。
-	defer func() {
-		tmp.Close()
-		os.Remove(tmpName)
-	}()
-
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	if _, err := io.Copy(tmp, in); err != nil {
-		return err
-	}
-	// 与安装同样的落盘要求：修复完成后若立刻断电，补上的文件也不该是残缺的。
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, dst)
 }

@@ -4,15 +4,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"kfupet-installer/internal/appinfo"
 	"kfupet-installer/internal/winreg"
 )
-
-// executableName 是安装目录内用于校验程序是否仍存在的文件名。
-const executableName = "KfuPet.exe"
-
-// updaterName 是本程序在安装目录内的常驻副本名。
-// 安装完成后会把自身复制成这个名字，卸载入口与 KfuPet 的「检查更新」都指向它。
-const updaterName = "KfuPetUpdate.exe"
 
 // installState 是本机 KfuPet 的安装状态，界面据此决定可用操作。
 type installState struct {
@@ -30,7 +24,7 @@ func detectInstallState() installState {
 		return installState{}
 	}
 
-	exePath := filepath.Join(rec.InstallPath, executableName)
+	exePath := filepath.Join(rec.InstallPath, appinfo.ExeName)
 	if info, err := os.Stat(exePath); err != nil || info.IsDir() {
 		_ = winreg.ClearInstallRecord()
 		_ = winreg.ClearUninstallEntry() // 标准卸载入口是成对写入的，一并清掉
