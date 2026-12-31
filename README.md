@@ -62,19 +62,14 @@ go generate ./...
 ## 发版
 
 1. 构建 `dist/KfuPetInstall.exe`（`build.ps1`）；
-2. 用 `gen-manifest.ps1` 生成 `KfuPet-manifest.json`（zip 不存在时会自动打包，已存在的包不覆盖）；
+2. 准备 `KfuPet-manifest.json`：压缩包 sha256、包内根级文件逐个哈希、安装器自身信息。本仓库不再附带生成脚本，由发版流程自行产出，结构见 `docs/release.md`；
 3. 把 zip、清单、`KfuPetInstall.exe` 三个附件传到 GitHub、GitCode 与 Gitee 的同一个 Release。
 
-```powershell
-.\gen-manifest.ps1 -Dir ..\dit\KfuPet-windows-amd64 -Zip ..\dit\KfuPet-windows-amd64.zip -Version v0.0.10
-```
-
-清单规范、自动打包与逐文件核对、发版前本地验证，见 `docs/release.md`。
+清单规范与发版前本地验证见 `docs/release.md`。
 
 ## 仓库地图
 
 - `build.ps1`：一键构建（按需重生成 syso → 打包 exe）；须保持 UTF-8 with BOM
-- `gen-manifest.ps1`：生成发布清单；须保持 UTF-8 with BOM
 - `test-upgrade.bat`：本地伪造一次安装，用于测升级/修复/卸载；须保持纯 ASCII（cmd 解析多字节字符会错位）
 - `cmd/KfuPetInstall/`：主程序，唯一编译入口，只保留界面与装配
   - `main.go` 界面与状态机；`upgrade_ui.go` 升级页；`repair_ui.go` 修复页
