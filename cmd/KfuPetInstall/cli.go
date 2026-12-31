@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"kfupet-installer/internal/deploy"
 	"kfupet-installer/internal/winapi"
 	"kfupet-installer/internal/winreg"
 )
@@ -122,7 +123,7 @@ func runSilentUninstall(c command) error {
 	// 交棒过来的场景要等旧进程退出，否则安装目录里的文件仍被占用。
 	waitForProcesses(c.WaitPIDs)
 
-	warnings, err := uninstallKfuPet(installDir, uninstallOptions{KeepUserData: !c.PurgeData})
+	warnings, err := deploy.Uninstall(installDir, deploy.UninstallOptions{KeepUserData: !c.PurgeData})
 	if err != nil {
 		return err
 	}

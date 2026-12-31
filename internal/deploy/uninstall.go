@@ -1,21 +1,20 @@
-package main
+package deploy
 
 import (
 	"fmt"
-	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"time"
 
 	"kfupet-installer/internal/appinfo"
 	"kfupet-installer/internal/fsx"
+	"kfupet-installer/internal/shortcut"
 	"kfupet-installer/internal/winapi"
 	"kfupet-installer/internal/winreg"
 )
 
-// uninstallOptions 是卸载时用户的选择。
-type uninstallOptions struct {
+// UninstallOptions 是卸载时用户的选择。
+type UninstallOptions struct {
 	KeepUserData bool // 保留个人数据
 }
 
@@ -33,59 +32,17 @@ func userDataDirs() []string {
 	return dirs
 }
 
-// uninstallEntryFor 组装标准卸载入口的内容。
-// UninstallString 指向安装目录内的常驻副本，而不是当初被运行的那个 exe 路径：
-// 后者可能位于下载目录，用户一删「应用和功能」里的卸载就成了死链接。
-// 带上 --action=uninstall 让入口直接进卸载确认，不必再在主界面点一次。
-// 体积一栏由 dirSizeKB 现算，安装与修复每次写入口时都会顺带刷新。
-func uninstallEntryFor(installDir, version string) winreg.UninstallEntry {
-	return winreg.UninstallEntry{
-		DisplayName: "KfuPet",
-		// 路径可能含空格，用双引号包起来；注意别用 %q，它会把反斜杠转义掉。
-		UninstallString: fmt.Sprintf(`"%s" --action=uninstall`, filepath.Join(installDir, appinfo.UpdaterName)),
-		DisplayVersion:  version,
-		DisplayIcon:     filepath.Join(installDir, appinfo.ExeName),
-		Publisher:       "KfuPet",
-		EstimatedSize:   dirSizeKB(installDir),
-	}
-}
-
-// dirSizeKB 估算安装目录体积（单位 KB），供「应用和功能」显示占用空间。
-// 取的是写入口那一刻的快照：KfuPet 之后自行下载的角色模型不计入，显示上偏小，
-// 但这一栏本就是给人看的参考值，不值得为它再定期重扫。
-// 目录不存在或子项读不到时返回 0，由调用方决定跳过这一项，绝不因此中断安装/修复。
-func dirSizeKB(dir string) uint32 {
-	var total int64
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil // 单个子项读不到就跳过，尽力而为
-		}
-		if !d.IsDir() {
-			if info, err := d.Info(); err == nil {
-				total += info.Size()
-			}
-		}
-		return nil
-	})
-
-	kb := total / 1024
-	if kb > math.MaxUint32 {
-		return math.MaxUint32
-	}
-	return uint32(kb)
-}
-
-// terminateKfuPet 强制终止正在运行的 KfuPet，并等它的映像释放。
+// TerminateKfuPet 强制终止正在运行的 KfuPet，并等它的映像释放。
 // 只有用户在「KfuPet 正在运行」的询问里点了「强制终止」才会走到这里。
 // 杀完必须确认进程真的退出：映像不释放，紧接着的删除安装目录仍会失败。
-func terminateKfuPet(installDir string) error {
+func TerminateKfuPet(installDir string) error {
 	deadline := time.Now().Add(killWaitTimeout)
 	for {
 		pid := winapi.FindOtherProcessPID([]string{appinfo.ExeName})
 		if pid == 0 {
 			// 进程列表里没有 KfuPet：要么它刚好自己退了，要么占用来自别处（如杀软）。
 			// 后者不能当成已解决，否则调用方会反复弹询问框。
-			if kfuPetRunning(installDir) {
+			if KfuPetRunning(installDir) {
 				return fmt.Errorf("未找到运行中的 KfuPet 进程，但安装目录仍被占用，请稍后再试")
 			}
 			return nil
@@ -94,7 +51,7 @@ func terminateKfuPet(installDir string) error {
 			return fmt.Errorf("终止 KfuPet 进程失败：%w", err)
 		}
 		winapi.WaitProcessExitTimeout(pid, killWaitTimeout)
-		if !kfuPetRunning(installDir) {
+		if !KfuPetRunning(installDir) {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -103,15 +60,15 @@ func terminateKfuPet(installDir string) error {
 	}
 }
 
-// uninstallKfuPet 卸载 KfuPet，返回被降级为警告的问题。
+// Uninstall 卸载 KfuPet，返回被降级为警告的问题。
 // 顺序很关键：先删程序文件，最后才删注册表记录。中间任何一步失败都保留注册表，
 // 用户重试时才有据可依；反过来（先删记录）会留下"显示未安装、文件却还在"的状态，
 // 用户以为卸干净了，比直接报错更糟。
 // 例外是快捷方式与开机自启项：删不掉只是残留一个指向已删程序的死入口，不该把卸载判为失败
 // （注册表记录仍要清，否则「应用和功能」里会留一条卸不掉的条目）。
-func uninstallKfuPet(installDir string, opts uninstallOptions) ([]string, error) {
+func Uninstall(installDir string, opts UninstallOptions) ([]string, error) {
 	// 程序正在运行时文件被占用，先让用户退出。
-	if fsx.IsFileBusy(filepath.Join(installDir, appinfo.ExeName)) {
+	if KfuPetRunning(installDir) {
 		return nil, fmt.Errorf("KfuPet 正在运行，请先退出后再卸载")
 	}
 
@@ -132,8 +89,8 @@ func uninstallKfuPet(installDir string, opts uninstallOptions) ([]string, error)
 	}
 
 	var warnings []string
-	// removeShortcuts 内部已重试过，仍失败就记一条提示继续往下清。
-	if err := removeShortcuts(); err != nil {
+	// shortcut.Remove 内部已重试过，仍失败就记一条提示继续往下清。
+	if err := shortcut.Remove(); err != nil {
 		warnings = append(warnings, "删除快捷方式失败："+err.Error()+"。可能有指向 KfuPet 的快捷方式残留，请手动删除。")
 	}
 

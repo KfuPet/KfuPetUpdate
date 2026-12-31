@@ -1,6 +1,10 @@
 //go:build windows
 
-package main
+// Package shortcut 负责 KfuPet 快捷方式的创建、检查与删除。
+//
+// 借系统自带的 WScript.Shell 写 .lnk，不自行实现 .lnk 的二进制格式；
+// 数据经环境变量传入脚本，避免拼接时出现引号转义问题。
+package shortcut
 
 import (
 	"errors"
@@ -16,28 +20,34 @@ import (
 	"kfupet-installer/internal/winapi"
 )
 
-// shortcutTarget 描述一个快捷方式落点。
+// Target 描述一个快捷方式落点。
 // 装在 %ProgramFiles%（机装）的程序，快捷方式也应建在"所有用户"目录下：
 // 只给当前用户的话，多用户机器上其他用户看不到入口，与"机装"名不副实。
-type shortcutTarget struct {
+type Target struct {
 	folder string // [Environment]::GetFolderPath 的文件夹名
 	sub    string // 文件夹下还需再进的子目录（公共开始菜单的 Programs）
-	label  string // 给用户看的名字（修复报告里列出来）
+
+	// Label 是给用户看的名字（修复报告里列出来）。
+	Label string
 }
+
+// Folder 返回 [Environment]::GetFolderPath 使用的文件夹名，
+// 也是 States 结果里的键，供调用方判断某个落点的现状。
+func (t Target) Folder() string { return t.folder }
 
 // 安装时使用的公共落点：所有用户可见。
 var (
-	commonDesktop   = shortcutTarget{folder: "CommonDesktopDirectory", label: "桌面快捷方式"}
-	commonStartMenu = shortcutTarget{folder: "CommonStartMenu", sub: "Programs", label: "开始菜单快捷方式"}
+	Desktop   = Target{folder: "CommonDesktopDirectory", Label: "桌面快捷方式"}
+	StartMenu = Target{folder: "CommonStartMenu", sub: "Programs", Label: "开始菜单快捷方式"}
 )
 
-// installShortcutTargets 是安装（及修复）负责维护的落点，顺序固定。
-var installShortcutTargets = []shortcutTarget{commonDesktop, commonStartMenu}
+// InstallTargets 是安装（及修复）负责维护的落点，顺序固定。
+var InstallTargets = []Target{Desktop, StartMenu}
 
-// allShortcutTargets 覆盖新旧两代落点：卸载时都要清。
+// AllTargets 覆盖新旧两代落点：卸载时都要清。
 // 当前用户那两处是早期版本建的，留着会变成指向已删程序的死链接。
-var allShortcutTargets = []shortcutTarget{
-	commonDesktop, commonStartMenu,
+var AllTargets = []Target{
+	Desktop, StartMenu,
 	{folder: "Desktop"}, {folder: "Programs"},
 }
 
@@ -46,20 +56,20 @@ var allShortcutTargets = []shortcutTarget{
 // 杀软瞬时拦截）重试一次往往就过去了；整条流程重试的代价却高得多
 // （安装要重新下载 70 MB），因此就在这里就地重试。
 const (
-	shortcutAttempts   = 3                      // 最多尝试次数（含首次）
-	shortcutRetryDelay = 500 * time.Millisecond // 两次尝试之间的等待
+	attempts   = 3                      // 最多尝试次数（含首次）
+	retryDelay = 500 * time.Millisecond // 两次尝试之间的等待
 )
 
-// withShortcutRetry 执行一次快捷方式操作，失败后按上面的策略重试；
+// withRetry 执行一次快捷方式操作，失败后按上面的策略重试；
 // 仍失败时返回最后一次的错误。
-func withShortcutRetry(op func() error) error {
+func withRetry(op func() error) error {
 	var err error
-	for attempt := 1; attempt <= shortcutAttempts; attempt++ {
+	for attempt := 1; attempt <= attempts; attempt++ {
 		if err = op(); err == nil {
 			return nil
 		}
-		if attempt < shortcutAttempts {
-			time.Sleep(shortcutRetryDelay)
+		if attempt < attempts {
+			time.Sleep(retryDelay)
 		}
 	}
 	return err
@@ -97,22 +107,9 @@ func runPowerShellOutput(script string, extraEnv []string) (string, error) {
 	return string(out), nil
 }
 
-// createShortcuts 按选项创建桌面与开始菜单快捷方式。
-func createShortcuts(installDir string, opts installOptions) error {
-	var targets []shortcutTarget
-	if opts.Desktop {
-		targets = append(targets, commonDesktop)
-	}
-	if opts.StartMenu {
-		targets = append(targets, commonStartMenu)
-	}
-	return createShortcutsAt(installDir, targets)
-}
-
-// createShortcutsAt 在指定落点上创建（或覆盖）KfuPet 快捷方式。
-// 借系统自带的 WScript.Shell 写 .lnk，避免自行实现 .lnk 的二进制格式。
-// 失败按 withShortcutRetry 重试，仍失败才返回错误。
-func createShortcutsAt(installDir string, targets []shortcutTarget) error {
+// CreateAt 在指定落点上创建（或覆盖）KfuPet 快捷方式。
+// 失败按 withRetry 重试，仍失败才返回错误。
+func CreateAt(installDir string, targets []Target) error {
 	if len(targets) == 0 {
 		return nil
 	}
@@ -132,7 +129,7 @@ func createShortcutsAt(installDir string, targets []shortcutTarget) error {
 		"KFUPET_TARGET=" + filepath.Join(installDir, appinfo.ExeName),
 		"KFUPET_WORKDIR=" + installDir,
 	}
-	if err := withShortcutRetry(func() error {
+	if err := withRetry(func() error {
 		return runPowerShell(script.String(), env)
 	}); err != nil {
 		return fmt.Errorf("创建快捷方式失败：%w", err)
@@ -140,22 +137,22 @@ func createShortcutsAt(installDir string, targets []shortcutTarget) error {
 	return nil
 }
 
-// shortcutState 是某个落点上快捷方式的现状。
-type shortcutState int
+// State 是某个落点上快捷方式的现状。
+type State int
 
 const (
-	shortcutMissing     shortcutState = iota // 不存在
-	shortcutWrongTarget                      // 存在，但目标不是本安装目录的 KfuPet.exe
-	shortcutOK                               // 存在且指向正确
+	Missing     State = iota // 不存在
+	WrongTarget              // 存在，但目标不是本安装目录的 KfuPet.exe
+	OK                       // 存在且指向正确
 )
 
-// shortcutStates 检查各安装落点上的快捷方式现状，按 folder 名字返回。
+// States 检查各安装落点上的快捷方式现状，按落点的 folder 名字返回。
 // 落点目录取不到（如系统未安装该 shell 文件夹）时按"缺失"上报，由调用方决定是否重建。
-func shortcutStates(installDir string) (map[string]shortcutState, error) {
+func States(installDir string) (map[string]State, error) {
 	var script strings.Builder
 	script.WriteString("$ErrorActionPreference = 'Stop'\n")
 	script.WriteString("$shell = New-Object -ComObject WScript.Shell\n")
-	for _, t := range installShortcutTargets {
+	for _, t := range InstallTargets {
 		writeDirResolve(&script, t)
 		// $dir 可能为空（取不到该文件夹），此时保持 missing，不当成错误。
 		script.WriteString("$state = 'missing'\n")
@@ -174,7 +171,7 @@ func shortcutStates(installDir string) (map[string]shortcutState, error) {
 		return nil, err
 	}
 
-	states := make(map[string]shortcutState, len(installShortcutTargets))
+	states := make(map[string]State, len(InstallTargets))
 	for _, line := range strings.Split(out, "\n") {
 		name, value, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
@@ -182,22 +179,22 @@ func shortcutStates(installDir string) (map[string]shortcutState, error) {
 		}
 		switch value {
 		case "ok":
-			states[name] = shortcutOK
+			states[name] = OK
 		case "wrong":
-			states[name] = shortcutWrongTarget
+			states[name] = WrongTarget
 		default:
-			states[name] = shortcutMissing
+			states[name] = Missing
 		}
 	}
 	return states, nil
 }
 
-// removeShortcuts 删除安装时可能创建过的快捷方式（公共与当前用户两处）。
-// 快捷方式本就不存在不算错误；失败按 withShortcutRetry 重试，仍失败才返回错误。
-func removeShortcuts() error {
+// Remove 删除安装时可能创建过的快捷方式（公共与当前用户两处）。
+// 快捷方式本就不存在不算错误；失败按 withRetry 重试，仍失败才返回错误。
+func Remove() error {
 	var script strings.Builder
 	script.WriteString("$ErrorActionPreference = 'Stop'\n")
-	for _, t := range allShortcutTargets {
+	for _, t := range AllTargets {
 		writeDirResolve(&script, t)
 		// 取不到目录就跳过：删除是尽力而为，不该因此判定卸载失败。
 		script.WriteString("if ($dir) {\n")
@@ -206,7 +203,7 @@ func removeShortcuts() error {
 		script.WriteString("}\n")
 	}
 
-	if err := withShortcutRetry(func() error {
+	if err := withRetry(func() error {
 		return runPowerShell(script.String(), nil)
 	}); err != nil {
 		return fmt.Errorf("删除快捷方式失败：%w", err)
@@ -218,7 +215,7 @@ func removeShortcuts() error {
 // 用 GetFolderPath 解析，兼容桌面被重定向到别的盘（如 OneDrive）等情况。
 // 落点带子目录（公共开始菜单的 Programs）时先取基础目录，取不到就把 $dir 置空，
 // 由调用方按空目录处理，避免 Join-Path 收到空串直接报错。
-func writeDirResolve(script *strings.Builder, t shortcutTarget) {
+func writeDirResolve(script *strings.Builder, t Target) {
 	base := fmt.Sprintf("[Environment]::GetFolderPath('%s')", t.folder)
 	if t.sub == "" {
 		fmt.Fprintf(script, "$dir = %s\n", base)

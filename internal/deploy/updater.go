@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"context"
@@ -119,12 +119,12 @@ func fetchUpdaterPackage(ctx context.Context, rel *release.Info, man *release.Ma
 	return path, nil
 }
 
-// placeUpdater 把常驻更新程序放进安装目录：发布版带了更新的安装器时换成它，否则复制自身。
+// PlaceUpdater 把常驻更新程序放进安装目录：发布版带了更新的安装器时换成它，否则复制自身。
 // 常驻副本是卸载入口与 KfuPet「立即更新」的唯一入口，必须保证它存在且可用，
 // 因此除"复制自身也失败"外，一切问题都降级为警告返回，不阻断主流程。
-func placeUpdater(ctx context.Context, rel *release.Info, man *release.Manifest, installDir string, report progress.Func) (string, error) {
+func PlaceUpdater(ctx context.Context, rel *release.Info, man *release.Manifest, installDir string, report progress.Func) (string, error) {
 	dst := filepath.Join(installDir, appinfo.UpdaterName)
-	progress.Report(report, stageUpdatingUpdater)
+	progress.Report(report, StageUpdatingUpdater)
 
 	pkg, err := fetchUpdaterPackage(ctx, rel, man, report)
 	if err != nil {

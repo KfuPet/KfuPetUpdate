@@ -14,6 +14,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"kfupet-installer/internal/deploy"
 	"kfupet-installer/internal/uifx"
 )
 
@@ -24,7 +25,7 @@ const upgradeRelaunchDelay = 1200 * time.Millisecond
 // newUpgradingView 组装升级进行中页面：与安装中页面同构，只是标题与步骤清单不同。
 // 步骤清单按是否需要等桌宠让位决定（见 upgradeStages）。
 func newUpgradingView(s appState) *installingView {
-	return newInstallingView("KfuPet 升级中", upgradeStages(s.waitKfuPet), s)
+	return newInstallingView("KfuPet 升级中", deploy.UpgradeStages(s.waitKfuPet), s)
 }
 
 // buildUpgradeDoneView 展示升级完成：描边对勾 + 彩带庆祝，随后自动拉起新版 KfuPet。
@@ -58,15 +59,15 @@ func buildUpgradeDoneView(localVersion, installDir string) fyne.CanvasObject {
 
 // showUpgradeSkipped 提示「没有可升级的版本」。
 // 远端低于本地说明本机比线上还新，这时写成「已经是最新版本」是错的，得分两种提示。
-func showUpgradeSkipped(w fyne.Window, c upgradeCheck) {
+func showUpgradeSkipped(w fyne.Window, c deploy.UpgradeCheck) {
 	if c.RemoteOlder() {
 		dialog.ShowInformation("无需升级",
 			fmt.Sprintf("本机版本 v%s 比线上版本 v%s 更新，无需升级。",
-				versionLabel(c.local), versionLabel(c.latest)), w)
+				versionLabel(c.Local()), versionLabel(c.Latest())), w)
 		return
 	}
 	dialog.ShowInformation("已是最新版本",
-		fmt.Sprintf("当前版本 v%s 已经是最新版本。", versionLabel(c.local)), w)
+		fmt.Sprintf("当前版本 v%s 已经是最新版本。", versionLabel(c.Local())), w)
 }
 
 // versionLabel 生成版本号展示文案；空值兜底为「未知」，避免出现「v」这样的残缺提示。
@@ -80,7 +81,7 @@ func versionLabel(v string) string {
 // killConfirm 返回「等待桌宠退出超时后是否强杀」的询问回调。
 // 弹窗必须在主线程执行，而询问发生在流程 goroutine 里，因此用 channel 把答案带回去；
 // 用户迟迟不回答时随 ctx 结束返回 false（放弃升级），不会一直卡死。
-func killConfirm(w fyne.Window) killConfirmFunc {
+func killConfirm(w fyne.Window) deploy.KillConfirmFunc {
 	return func(ctx context.Context, pid int) bool {
 		answer := make(chan bool, 1)
 		fyne.Do(func() {
@@ -130,7 +131,7 @@ func scheduleRelaunch(a fyne.App, w fyne.Window, installDir string) {
 	time.AfterFunc(upgradeRelaunchDelay, func() {
 		// 定时器在独立 goroutine 上触发，操作界面必须回到主线程。
 		fyne.Do(func() {
-			if err := launchKfuPet(installDir); err != nil {
+			if err := deploy.Launch(installDir); err != nil {
 				dialog.ShowError(err, w)
 				return
 			}

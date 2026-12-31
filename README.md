@@ -77,10 +77,11 @@ go generate ./...
 - `gen-manifest.ps1`：生成发布清单；须保持 UTF-8 with BOM
 - `test-upgrade.bat`：本地伪造一次安装，用于测升级/修复/卸载；须保持纯 ASCII（cmd 解析多字节字符会错位）
 - `cmd/KfuPetInstall/`：主程序，唯一编译入口，只保留界面与装配
-  - `main.go` 界面与状态机；`installer.go` 安装流程编排；`upgrade.go` / `upgrade_ui.go` 升级
-  - `repair.go` / `repair_ui.go` 修复；`uninstall.go` 卸载；`cli.go` 命令行
-  - `selfcopy.go` 临时副本交棒与残留清理；`install.go` 安装状态检测；`updater.go` 常驻副本自身的更新
-  - `shortcut_windows.go` 快捷方式；`app.rc` / `app.manifest` / `app_windows_amd64.syso` 资源；`icon/` 图标素材
+  - `main.go` 界面与状态机；`upgrade_ui.go` 升级页；`repair_ui.go` 修复页
+  - `cli.go` 命令行参数解析；`selfcopy.go` 临时副本交棒与残留清理
+  - `app.rc` / `app.manifest` / `app_windows_amd64.syso` 资源；`icon/` 图标素材
+- `internal/deploy/`：安装、升级、修复、卸载四条流程，以及常驻副本与安装状态检测
+- `internal/shortcut/`：快捷方式的创建、检查与删除
 - `internal/appinfo/`：跨包共用的固定名称（本体、常驻副本、清单文件名等）
 - `internal/progress/`：进度契约——阶段类型、进度结构与汇报回调
 - `internal/release/`：三个更新源、发布信息、哈希清单与安装包校验

@@ -12,13 +12,14 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"kfupet-installer/internal/deploy"
 	"kfupet-installer/internal/uifx"
 )
 
 // newRepairingView 组装修复进行中页面：与安装中页面同构，只是标题与步骤清单不同。
 // 步骤清单按本次是否需要下载安装包、是否要补回常驻副本决定（见 repairStagesFor）。
 func newRepairingView(s appState) *installingView {
-	return newInstallingView("KfuPet 修复中", repairStagesFor(s.repair.needsCoreDownload(), s.repair.updater), s)
+	return newInstallingView("KfuPet 修复中", deploy.RepairStages(s.repair.NeedsCoreDownload(), s.repair.NeedsUpdater()), s)
 }
 
 // buildRepairCheckingView 组装体检中的全屏页。
@@ -41,23 +42,23 @@ func buildRepairCheckingView() fyne.CanvasObject {
 // confirmRepair 展示体检报告，让用户确认是否开始修复。
 // 报告要写清"要修什么、版本会不会变、要不要下载"——修复按线上最新版进行，
 // 用户以为只是补个文件却被换了版本，是这里最容易让人意外的地方。
-func confirmRepair(w fyne.Window, p repairPlan, onChoice func(start bool)) {
+func confirmRepair(w fyne.Window, p deploy.RepairPlan, onChoice func(start bool)) {
 	lines := []string{"检查发现以下问题："}
-	for _, line := range p.summary() {
+	for _, line := range p.Summary() {
 		lines = append(lines, "· "+line)
 	}
-	if size := p.downloadSize(); size > 0 {
+	if size := p.DownloadSize(); size > 0 {
 		lines = append(lines, fmt.Sprintf("需要联网下载（约 %s）。", formatBytes(size)))
 	}
-	if p.needsCoreDownload() {
+	if p.NeedsCoreDownload() {
 		lines = append(lines, "只覆盖有问题的文件，角色模型等个人内容不受影响。")
 	}
 	// 拿不到清单时如实说明"程序文件本次没能校验"，而不是假装一切正常。
-	if p.coreSkipReason != "" {
-		lines = append(lines, "另外："+p.coreSkipReason+"，程序文件本次无法校验。")
+	if p.CoreSkipReason != "" {
+		lines = append(lines, "另外："+p.CoreSkipReason+"，程序文件本次无法校验。")
 	}
-	if len(p.coreMissing) > 0 {
-		lines = append(lines, "程序文件缺失："+strings.Join(p.coreMissing, "、")+"，需要联网才能补回。")
+	if len(p.CoreMissing) > 0 {
+		lines = append(lines, "程序文件缺失："+strings.Join(p.CoreMissing, "、")+"，需要联网才能补回。")
 	}
 
 	note := widget.NewLabel(strings.Join(lines, "\n"))
@@ -66,9 +67,9 @@ func confirmRepair(w fyne.Window, p repairPlan, onChoice func(start bool)) {
 }
 
 // showNothingToRepair 体检没发现问题时告知用户。
-func showNothingToRepair(w fyne.Window, p repairPlan) {
+func showNothingToRepair(w fyne.Window, p deploy.RepairPlan) {
 	text := "安装目录与安装信息都完整，无需修复。"
-	if v := versionText(p.version); v != "未知" {
+	if v := deploy.VersionText(p.Version()); v != "未知" {
 		text += "当前版本 " + v + "。"
 	}
 	dialog.ShowInformation("无需修复", text, w)
@@ -76,13 +77,13 @@ func showNothingToRepair(w fyne.Window, p repairPlan) {
 
 // showRepairIncomplete 本地项都正常、但程序文件没能校验（无网等）时告知用户。
 // 与"无需修复"分开说：后者是真的没问题，这里只是没查成。
-func showRepairIncomplete(w fyne.Window, p repairPlan) {
+func showRepairIncomplete(w fyne.Window, p deploy.RepairPlan) {
 	lines := []string{}
-	if p.coreSkipReason != "" {
-		lines = append(lines, p.coreSkipReason+"，程序文件本次无法校验。")
+	if p.CoreSkipReason != "" {
+		lines = append(lines, p.CoreSkipReason+"，程序文件本次无法校验。")
 	}
-	if len(p.coreMissing) > 0 {
-		lines = append(lines, "程序文件缺失："+strings.Join(p.coreMissing, "、")+"。")
+	if len(p.CoreMissing) > 0 {
+		lines = append(lines, "程序文件缺失："+strings.Join(p.CoreMissing, "、")+"。")
 	}
 	lines = append(lines, "本地安装信息已检查过，没有问题。请检查网络后重新修复。")
 	dialog.ShowInformation("修复未完成", strings.Join(lines, "\n"), w)
