@@ -10,7 +10,6 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -45,16 +44,14 @@ func buildUpgradeDoneView(localVersion, installDir string) fyne.CanvasObject {
 	hint.Alignment = fyne.TextAlignCenter
 
 	content := container.NewVBox(
-		layout.NewSpacer(),
 		container.NewCenter(container.NewGridWrap(fyne.NewSize(72, 72), uifx.NewResultMark(true))),
 		container.NewCenter(title),
 		container.NewCenter(smallText(versionText)),
 		container.NewCenter(smallText("安装位置："+installDir)),
 		container.NewCenter(hint),
-		layout.NewSpacer(),
 	)
-	// 彩带层盖在内容之上，升级成功时炸开一次庆祝。
-	return container.NewStack(content, uifx.NewConfetti())
+	// 彩带层盖在整页之上，升级成功时炸开一次庆祝。
+	return container.NewStack(pageFrame(uifx.NewCardWithWidth(content, pageWidth)), uifx.NewConfetti())
 }
 
 // showUpgradeSkipped 提示「没有可升级的版本」。

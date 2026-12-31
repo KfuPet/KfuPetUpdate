@@ -8,7 +8,6 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -102,7 +101,6 @@ func buildRepairDoneView(installDir, version string, done, warnings []string, on
 	}
 
 	items := []fyne.CanvasObject{
-		layout.NewSpacer(),
 		container.NewCenter(container.NewGridWrap(fyne.NewSize(72, 72), uifx.NewResultMark(true))),
 		container.NewCenter(title),
 		container.NewCenter(smallText(verLine)),
@@ -123,9 +121,8 @@ func buildRepairDoneView(installDir, version string, done, warnings []string, on
 			actionButton("是", onLaunch),
 			actionButton("否", onQuit),
 		)),
-		layout.NewSpacer(),
 	)
 
-	// 彩带层盖在内容之上，修复成功时炸开一次庆祝。
-	return container.NewStack(container.NewVBox(items...), uifx.NewConfetti())
+	// 彩带层盖在整页之上，修复成功时炸开一次庆祝。
+	return container.NewStack(pageFrame(uifx.NewCardWithWidth(container.NewVBox(items...), pageWidth)), uifx.NewConfetti())
 }

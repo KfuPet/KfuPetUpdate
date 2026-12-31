@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"image/color"
 	_ "image/png"
 	"net/url"
 	"os"
@@ -28,6 +27,7 @@ import (
 	"kfupet-installer/internal/progress"
 	"kfupet-installer/internal/release"
 	"kfupet-installer/internal/uifx"
+	"kfupet-installer/internal/uitheme"
 	"kfupet-installer/internal/winapi"
 )
 
@@ -68,7 +68,7 @@ type linkText struct {
 }
 
 func newLinkText(label string, u *url.URL) *linkText {
-	t := canvas.NewText(label, color.Gray{Y: 0x99})
+	t := canvas.NewText(label, theme.Color(theme.ColorNameHyperlink))
 	t.TextStyle = fyne.TextStyle{Underline: true}
 	t.TextSize = theme.CaptionTextSize()
 	return &linkText{text: t, url: u}
@@ -108,7 +108,7 @@ func (r *linkTextRenderer) Objects() []fyne.CanvasObject {
 func (r *linkTextRenderer) Destroy() {}
 
 func smallText(s string) *canvas.Text {
-	t := canvas.NewText(s, color.Gray{Y: 0x99})
+	t := canvas.NewText(s, theme.Color(theme.ColorNamePlaceHolder))
 	t.TextSize = theme.CaptionTextSize()
 	return t
 }
@@ -134,7 +134,7 @@ func actionButton(label string, tapped func()) fyne.CanvasObject {
 
 func bottomBar() fyne.CanvasObject {
 	kfupetURL, _ := url.Parse("https://github.com/KfuPet")
-	copyrightText := canvas.NewText("Copyright © 2025 - 2026 ", color.Gray{Y: 0x99})
+	copyrightText := canvas.NewText("Copyright © 2025 - 2026 ", theme.Color(theme.ColorNamePlaceHolder))
 	copyrightText.TextSize = theme.CaptionTextSize()
 	copyrightLine := container.NewHBox(copyrightText, newLinkText("KfuPet", kfupetURL))
 	return container.NewBorder(
@@ -209,7 +209,15 @@ func buildMainUI(s appState, h uiHandlers) (fyne.CanvasObject, *uifx.Cover) {
 	}, actions...)
 	left := container.NewBorder(logoBox, nil, nil, nil, buttons)
 
-	return container.NewBorder(nil, bottomBar(), left, nil, buildRightPanel(s, h)), logoCover
+	// 右侧信息面板收进卡片：背景与内容之间要有层次，
+	// 否则版本号、发布日期、链接全摊在同一个平面上，主次分不出来。
+	right := container.NewPadded(uifx.NewCard(buildRightPanel(s, h)))
+	return container.NewBorder(nil, bottomBar(), left, nil, right), logoCover
+}
+
+// pageFrame 把一页内容居中并留出外边距，与卡片配合形成「页面 → 卡片 → 内容」的层级。
+func pageFrame(content fyne.CanvasObject) fyne.CanvasObject {
+	return container.NewPadded(container.NewCenter(content))
 }
 
 // buildRightPanel 组装主界面右侧信息面板。
@@ -249,17 +257,21 @@ func buildChooseDirPage(s appState, h flowHandlers) fyne.CanvasObject {
 	pathLabel.Alignment = fyne.TextAlignCenter
 	pathLabel.Wrapping = fyne.TextWrapWord
 
-	return container.NewVBox(
-		layout.NewSpacer(),
+	content := container.NewVBox(
 		container.NewCenter(caption),
 		container.NewCenter(title),
 		container.NewCenter(smallText("程序将安装到下面的目录：")),
 		pathLabel,
-		container.NewCenter(actionButton("浏览…", h.browse)),
-		container.NewCenter(actionButton("下一步", h.next)),
-		layout.NewSpacer(),
+		container.NewCenter(container.NewHBox(
+			actionButton("浏览…", h.browse),
+			actionButton("下一步", h.next),
+		)),
 	)
+	return pageFrame(uifx.NewCardWithWidth(content, pageWidth))
 }
+
+// pageWidth 是向导与结果页卡片的版心宽度，避免各页宽度来回跳。
+const pageWidth = float32(430)
 
 // buildOptionsPage 向导第二步：选择是否创建快捷方式。
 func buildOptionsPage(s appState, h flowHandlers) fyne.CanvasObject {
@@ -276,7 +288,6 @@ func buildOptionsPage(s appState, h flowHandlers) fyne.CanvasObject {
 	startMenuCheck.SetChecked(s.opts.StartMenu)
 
 	items := []fyne.CanvasObject{
-		layout.NewSpacer(),
 		container.NewCenter(caption),
 		container.NewCenter(title),
 		container.NewCenter(desktopCheck),
@@ -292,10 +303,9 @@ func buildOptionsPage(s appState, h flowHandlers) fyne.CanvasObject {
 			actionButton("上一步", h.back),
 			actionButton("安装", h.install),
 		)),
-		layout.NewSpacer(),
 	)
 
-	return container.NewVBox(items...)
+	return pageFrame(uifx.NewCardWithWidth(container.NewVBox(items...), pageWidth))
 }
 
 // installingView 是安装进行中的页面：创建一次后由进度回调原地更新，
@@ -330,7 +340,7 @@ func newInstallingView(title string, stages []progress.Stage, s appState) *insta
 	v.indet = widget.NewProgressBarInfinite()
 	bars := container.NewGridWrap(fyne.NewSize(360, 26), container.NewStack(v.deter, v.indet))
 
-	v.detail = canvas.NewText(" ", color.Gray{Y: 0x99})
+	v.detail = canvas.NewText(" ", theme.Color(theme.ColorNamePlaceHolder))
 	v.detail.TextSize = theme.CaptionTextSize()
 	v.detail.Alignment = fyne.TextAlignCenter
 
@@ -410,7 +420,6 @@ func buildDoneView(doneTitle, version, installDir string, warnings []string, onL
 	question.Alignment = fyne.TextAlignCenter
 
 	items := []fyne.CanvasObject{
-		layout.NewSpacer(),
 		container.NewCenter(container.NewGridWrap(fyne.NewSize(72, 72), uifx.NewResultMark(true))),
 		container.NewCenter(title),
 		container.NewCenter(smallText(versionText)),
@@ -425,11 +434,10 @@ func buildDoneView(doneTitle, version, installDir string, warnings []string, onL
 			actionButton("是", onLaunch),
 			actionButton("否", onQuit),
 		)),
-		layout.NewSpacer(),
 	)
 
-	// 彩带层盖在内容之上，流程成功时炸开一次庆祝。
-	return container.NewStack(container.NewVBox(items...), uifx.NewConfetti())
+	// 彩带层盖在整页之上，流程成功时炸开一次庆祝。
+	return container.NewStack(pageFrame(uifx.NewCardWithWidth(container.NewVBox(items...), pageWidth)), uifx.NewConfetti())
 }
 
 // buildInstallFailedView 展示流程失败原因与重试、返回入口；安装与升级共用。
@@ -444,8 +452,7 @@ func buildInstallFailedView(failTitle string, failure error, installDir string, 
 	detail.Alignment = fyne.TextAlignCenter
 	detail.Wrapping = fyne.TextWrapWord
 
-	return container.NewVBox(
-		layout.NewSpacer(),
+	return pageFrame(uifx.NewCardWithWidth(container.NewVBox(
 		container.NewCenter(container.NewGridWrap(fyne.NewSize(72, 72), uifx.NewResultMark(false))),
 		title,
 		detail,
@@ -454,8 +461,7 @@ func buildInstallFailedView(failTitle string, failure error, installDir string, 
 			actionButton("重试", onRetry),
 			actionButton("返回", onBack),
 		)),
-		layout.NewSpacer(),
-	)
+	), pageWidth))
 }
 
 // pickerStartDir 返回目录选择对话框的起始位置：
@@ -733,6 +739,8 @@ func run() int {
 // 传 --action=uninstall 时会直接弹出卸载确认框，省去在主界面再点一次。
 func runGUI(cmd command) {
 	a := app.New()
+	// 主题必须在建窗口之前装上：窗口创建时会按当前主题算一次布局与配色。
+	a.Settings().SetTheme(uitheme.New())
 	// 窗口图标交给 exe 里由 app.rc 链入的多尺寸图标（含 16/20/24/32 等）。
 	// 这里若再设单张位图，Fyne 会按原图尺寸交给系统，标题栏/任务栏要 16/32 时
 	// 只能把它缩小，反而变糊。
